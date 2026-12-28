@@ -1,10 +1,9 @@
 //! Colours, fonts, icons and the few custom-drawn controls.
 use crate::covers::Covers;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2,
-    Rect, Response, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect,
+    Response, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use std::sync::Arc;
 
 pub const ACCENT: Color32 = Color32::from_rgb(240, 116, 62);
 pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
@@ -76,7 +75,9 @@ fn fonts() -> FontDefinitions {
             ("segoeuib.ttf", FontFamily::Name("bold".into())),
         ] {
             if let Ok(bytes) = std::fs::read(dir.join(file)) {
-                fonts.font_data.insert(file.into(), Arc::new(FontData::from_owned(bytes)));
+                fonts
+                    .font_data
+                    .insert(file.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
                 fonts.families.entry(family).or_default().insert(0, file.into());
             }
         }
