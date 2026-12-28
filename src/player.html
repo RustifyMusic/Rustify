@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Rustify</title>
+<style>html { background: #000; overflow: hidden; }</style>
+<script>
+// Hosts Spotify's Web Playback SDK. The page is one pixel large; Rustify and it talk through messages.
+const send = (message) => window.ipc.postMessage(JSON.stringify(message));
+let player, device, waiting = [];
+send({ type: "step", name: "page" });
+
+// Called by Rustify with a fresh access token.
+window.giveToken = (token) => waiting.splice(0).forEach((callback) => callback(token));
+
+// Reports the state in the same shape as the Web API's GET /me/player.
+async function report(state) {
+  if (!state) return send({ type: "state", state: null });
+  const volume = await player.getVolume();
+  send({ type: "state", state: {
+    is_playing: !state.paused,
+    progress_ms: Math.round(state.position),
+    shuffle_state: state.shuffle,
+    repeat_state: ["off", "context", "track"][state.repeat_mode],
+    item: state.track_window.current_track,
+    device: { id: device, name: "Rustify", is_active: true, volume_percent: Math.round(volume * 100) },
+  } });
+}
+window.run = async (action) => { await action(player); report(await player.getCurrentState()); };
+
+window.onSpotifyWebPlaybackSDKReady = () => {
+  send({ type: "step", name: "SDK loaded" });
+  player = new Spotify.Player({
+    name: "Rustify",
+    volume: 0.5,
+    enableMediaSession: true,
+    getOAuthToken: (callback) => { waiting.push(callback); send({ type: "token" }); },
+  });
+  player.addListener("ready", ({ device_id }) => { device = device_id; send({ type: "ready", id: device_id }); });
+  player.addListener("not_ready", () => send({ type: "offline" }));
+  player.addListener("player_state_changed", report);
+  for (const kind of ["initialization_error", "authentication_error", "account_error", "playback_error"])
+    player.addListener(kind, ({ message }) => send({ type: "error", kind, message }));
+  player.connect();
+};
+</script>
+<script src="https://sdk.scdn.co/spotify-player.js"
+  onerror="send({ type: 'error', kind: 'initialization_error', message: 'Spotify\'s player could not be downloaded' })"></script>
