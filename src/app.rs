@@ -641,6 +641,15 @@ mod tests {
     }
 
     #[test]
+    fn a_new_installation_offers_no_lyrics() {
+        assert!(!Config::default().lyrics);
+        let older: Config = serde_json::from_str(r#"{"client_id":"x"}"#).unwrap();
+        assert!(!older.lyrics);
+        let chosen: Config = serde_json::from_str(r#"{"client_id":"x","lyrics":true}"#).unwrap();
+        assert!(chosen.lyrics, "a saved choice stays");
+    }
+
+    #[test]
     fn the_account_menu_leads_to_the_settings() {
         let ctx = egui::Context::default();
         let app = App::new(&ctx, true);

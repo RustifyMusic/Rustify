@@ -39,10 +39,10 @@ librespot was tried and removed: Spotify refuses its audio keys to many newer ac
 
 ## Lyrics
 
-The microphone button shows lyrics from [LRCLIB](https://lrclib.net), a free community database.
-While that page is open, Rustify sends LRCLIB the title, artist, album and length of the song that is
-playing, and nothing about you or your account. Nothing is sent before you open it. The settings
-can remove the button.
+Lyrics are off until you turn on **Show the lyrics button** in the settings. The microphone button
+then shows lyrics from [LRCLIB](https://lrclib.net), a free community database. While that page is
+open, Rustify sends LRCLIB the title, artist, album and length of the song that is playing, and
+nothing about you or your account.
 
 Spotify's developer policy (section III.5) does not allow apps to add lyrics from other services.
 Spotify could block your developer app if you use them.

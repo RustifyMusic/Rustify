@@ -80,8 +80,8 @@ fn turkish(text: &str) -> Option<&'static str> {
         "General" => "Genel",
         "Language" => "Dil",
         "Show the lyrics button" => "Şarkı sözleri düğmesini göster",
-        "Lyrics come from LRCLIB and are requested only on the lyrics page." => {
-            "Sözler LRCLIB'den gelir ve yalnızca söz sayfası açıkken istenir."
+        "From LRCLIB. Spotify's policy does not allow this and could block your app." => {
+            "LRCLIB'den gelir. Spotify'ın kuralları izin vermiyor, uygulamanı engelleyebilir."
         }
         "About" => "Hakkında",
         "Client ID in use" => "Kullanılan Client ID",

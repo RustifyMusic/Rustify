@@ -356,7 +356,9 @@ impl App {
 
                 group(ui, tr("General"));
                 setting(ui, tr("Language"), "", |ui| self.language_choice(ui));
-                let note = tr("Lyrics come from LRCLIB and are requested only on the lyrics page.");
+                let note = tr(
+                    "From LRCLIB. Spotify's policy does not allow this and could block your app.",
+                );
                 setting(ui, tr("Show the lyrics button"), note, |ui| {
                     let on = self.config.lyrics;
                     let name = tr("Show the lyrics button");

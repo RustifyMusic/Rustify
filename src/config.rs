@@ -3,26 +3,17 @@ use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub client_id: String,
     /// "en" or "tr"; empty follows the system.
     #[serde(default)]
     pub language: String,
-    /// Whether to offer lyrics from LRCLIB. They are only requested on the lyrics page.
-    #[serde(default = "yes")]
+    /// Whether to offer lyrics from LRCLIB. Off at first, because Spotify's developer policy does
+    /// not allow lyrics from other services.
+    #[serde(default)]
     pub lyrics: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self { client_id: String::new(), language: String::new(), lyrics: true }
-    }
 }
 
 impl Config {
