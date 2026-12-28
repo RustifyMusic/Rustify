@@ -14,10 +14,10 @@ fn track(i: usize) -> Track {
         uri: format!("demo:track:{i}").into(),
         title: format!("Örnek Şarkı {}", i + 1).into(),
         artists: format!("Sanatçı {}", i % 120 + 1).into(),
-        album: format!("Albüm {}", i / 12 + 1).into(),
+        album: format!("Albüm {}", i % 30 + 1).into(),
         artist_id: format!("{}", i % 120 + 1).into(),
-        album_id: format!("{}", i / 12 + 1).into(),
-        cover: format!("demo:{}", i / 12).into(),
+        album_id: format!("{}", i % 30 + 1).into(),
+        cover: format!("demo:{}", i % 30 + 1).into(),
         duration_ms: 150_000 + (i as u32 * 7_919) % 150_000,
     }
 }

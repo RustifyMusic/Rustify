@@ -1,29 +1,59 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <img alt="Rustify" src="assets/logo-light.svg" width="360">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img alt="Rustify" src="assets/logo-light.svg" width="360">
+  </picture>
+</p>
 
-A small, native desktop client for your Spotify Premium library, written in Rust.
-The interface uses no browser engine.
+<p align="center">
+  A lightweight native desktop client for Spotify Premium, written in Rust.<br>
+  <b><a href="https://github.com/RustifyMusic/Rustify/releases/latest">Download for Windows</a></b>
+  &nbsp;·&nbsp; <a href="#first-start">First start</a>
+  &nbsp;·&nbsp; <a href="#build-it-yourself">Build it yourself</a>
+</p>
 
 > Unofficial. Not made, approved or supported by Spotify.
 
-## Status
+![Rustify's home page, with invented demo data](assets/screenshots/home.png)
 
-Early. Rustify plays music on this computer and controls your other Spotify Connect devices.
-It has your library, playlists, albums, artists, search, the queue and liked songs, in English
-and Turkish.
+| An artist | Search and the queue |
+| --- | --- |
+| ![An artist's page](assets/screenshots/artist.png) | ![Search results next to the queue](assets/screenshots/search.png) |
+
+The pictures show invented demo data.
+
+## What it does
+
+- Plays music on this Windows computer and controls your other Spotify Connect devices
+- Your library, playlists, albums, artists, search, the queue and liked songs
+- A home page with mixes built on your computer from your own listening
+- A native interface that draws only what is in sight and rests while nothing happens
+- Optional lyrics, off until you turn them on
+- English and Turkish
 
 Not there yet: podcasts, editing playlists, friends' activity.
 
-An artist's page shows songs found by search, because Spotify offers personal apps no list of an
-artist's popular songs.
+## First start
 
-## Home page
+You need 64-bit Windows 10 (version 1809 or newer) or Windows 11, and Spotify Premium.
 
-Spotify does not give personal apps its own mixes, such as the daily ones. Rustify builds its own
-from your top songs, top artists and recent songs, on your computer. Loading the page takes six small
-requests; artist mixes make theirs only when you open them.
+1. [Download the installer](https://github.com/RustifyMusic/Rustify/releases/latest) and run it. It
+   is not signed, so Windows may warn about an unknown publisher; the release notes contain its
+   checksum.
+2. Create an app on the [Spotify developer dashboard](https://developer.spotify.com/dashboard) with
+   the redirect URI `http://127.0.0.1:8000/callback`.
+3. Paste the app's Client ID into Rustify and approve access in your browser. Rustify never needs
+   the client secret.
+
+You need an app of your own because Spotify limits each personal app to its owner and five other
+people.
+
+## What Spotify does not offer
+
+Spotify gives personal apps neither its own mixes, such as the daily ones, nor a list of an artist's
+popular songs. Rustify builds its own mixes from your top songs, top artists and recent songs, and
+finds an artist's songs with a search. Loading the home page takes six small requests; artist mixes
+make theirs only when you open them.
 
 ## Playback on this computer
 
@@ -47,23 +77,20 @@ nothing about you or your account.
 Spotify's developer policy (section III.5) does not allow apps to add lyrics from other services.
 Spotify could block your developer app if you use them.
 
-## Set up
+## Build it yourself
 
-You need Spotify Premium and your own developer app, because Spotify limits each
-personal app to its owner and five other people.
-
-1. Create an app at <https://developer.spotify.com/dashboard> and tick **Web API**.
-2. Add the redirect URI `http://127.0.0.1:8000/callback`.
-3. Run `cargo run --release` and paste the app's Client ID.
-
-`cargo run --release -- --demo` shows invented data without an account.
+```sh
+cargo run --release            # needs the setup from "First start"
+cargo run --release -- --demo  # invented data, no account
+```
 
 `rustify --log rustify.log` writes a log for bug reports.
 
 On Windows, the default Rust toolchain needs the Visual Studio C++ tools and a Windows SDK.
-Builds with the GNU toolchain need `WebView2Loader.dll` next to `rustify.exe`.
+Builds with the GNU toolchain need `WebView2Loader.dll` next to `rustify.exe`. The repository uses
+Git's SHA-256 format, so very old versions of Git cannot clone it.
 
-## Windows installer
+### Windows installer
 
 With [Inno Setup 6](https://jrsoftware.org/isinfo.php) and Python installed:
 
@@ -76,7 +103,7 @@ iscc /DVersion=0.1.0 /DFiles=..\target\release packaging\rustify.iss
 The installer appears in `dist`. It installs for the current user, without administrator rights.
 It is not signed, so Windows SmartScreen warns about it.
 
-## How it works
+### How it works
 
 | File | Job |
 | --- | --- |
@@ -102,4 +129,6 @@ It is not signed, so Windows SmartScreen warns about it.
 - Keep idle work at zero: no timers while nothing is playing or the window is minimised.
 - Run `cargo fmt`, `cargo clippy` and `cargo test`.
 
-MIT licensed.
+## Licence
+
+[MIT](LICENSE)
