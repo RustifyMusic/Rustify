@@ -63,6 +63,19 @@ personal app to its owner and five other people.
 On Windows, the default Rust toolchain needs the Visual Studio C++ tools and a Windows SDK.
 Builds with the GNU toolchain need `WebView2Loader.dll` next to `rustify.exe`.
 
+## Windows installer
+
+With [Inno Setup 6](https://jrsoftware.org/isinfo.php) and Python installed:
+
+```powershell
+cargo build --release
+python packaging/licenses.py target/release/THIRD-PARTY.txt
+iscc /DVersion=0.1.0 /DFiles=..\target\release packaging\rustify.iss
+```
+
+The installer appears in `dist`. It installs for the current user, without administrator rights.
+It is not signed, so Windows SmartScreen warns about it.
+
 ## How it works
 
 | File | Job |

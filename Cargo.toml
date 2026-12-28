@@ -31,3 +31,6 @@ strip = true
 
 [target."cfg(windows)".dependencies]
 wry = { version = "0.55.1", default-features = false, features = ["protocol", "os-webview"] }
+
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1.34"
