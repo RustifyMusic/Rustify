@@ -104,7 +104,7 @@ With [Inno Setup 6](https://jrsoftware.org/isinfo.php) and Python installed:
 ```powershell
 cargo build --release
 python packaging/licenses.py target/release/THIRD-PARTY.txt
-iscc /DVersion=0.1.0 /DFiles=..\target\release packaging\rustify.iss
+iscc /DVersion=0.1.1 /DFiles=..\target\release packaging\rustify.iss
 ```
 
 The installer appears in `dist`. It installs for the current user, without administrator rights.
