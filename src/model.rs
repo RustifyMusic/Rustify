@@ -1,9 +1,32 @@
 //! JSON shapes from the Web API, and the compact types the UI keeps in memory.
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+
+/// Spotify sends null for details it does not know, such as the names of removed songs.
+fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
+    from: D,
+) -> Result<T, D::Error> {
+    Option::deserialize(from).map(Option::unwrap_or_default)
+}
+
+/// Reads a list in which one unusable entry does not spoil the others. It becomes `None`, as do
+/// the nulls that Spotify returns for entries that are no longer available.
+fn entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    from: D,
+) -> Result<Vec<Option<T>>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(from)?;
+    let read = |value| {
+        serde_json::from_value(value).unwrap_or_else(|e| {
+            log::warn!("skipped an entry: {e}");
+            None
+        })
+    };
+    Ok(values.into_iter().map(read).collect())
+}
 
 #[derive(Deserialize)]
+#[serde(bound = "T: DeserializeOwned")]
 pub struct Page<T> {
-    // Spotify returns null for entries that are no longer available.
+    #[serde(deserialize_with = "entries")]
     pub items: Vec<Option<T>>,
     #[serde(default)]
     pub total: usize,
@@ -82,6 +105,7 @@ pub struct Section {
 #[derive(Deserialize)]
 pub struct RawArtist {
     id: String,
+    #[serde(default, deserialize_with = "or_default")]
     pub name: String,
     uri: String,
     images: Option<Vec<Image>>,
@@ -103,10 +127,11 @@ impl From<RawArtist> for Card {
 #[derive(Deserialize)]
 pub struct RawAlbum {
     id: String,
+    #[serde(default, deserialize_with = "or_default")]
     name: String,
     uri: String,
     images: Option<Vec<Image>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     artists: Vec<Named>,
     release_date: Option<String>,
 }
@@ -177,24 +202,25 @@ impl From<Profile> for User {
 
 #[derive(Deserialize)]
 pub struct Queue {
+    #[serde(deserialize_with = "entries")]
     pub queue: Vec<Option<RawTrack>>,
 }
 
 #[derive(Deserialize)]
 pub struct RawTrack {
     uri: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     duration_ms: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     artists: Vec<Named>,
     album: Option<Album>,
 }
 
 #[derive(Deserialize)]
 struct Album {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     name: String,
     uri: Option<String>,
     images: Option<Vec<Image>>,
@@ -207,6 +233,7 @@ fn id(uri: Option<&str>) -> Box<str> {
 
 #[derive(Deserialize)]
 struct Image {
+    #[serde(default, deserialize_with = "or_default")]
     url: String,
     width: Option<u32>,
 }
@@ -222,7 +249,7 @@ fn cover(images: Option<Vec<Image>>, wanted: u32) -> String {
 
 #[derive(Deserialize)]
 struct Named {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     name: String,
     uri: Option<String>,
 }
@@ -272,6 +299,7 @@ impl Entry {
 #[derive(Deserialize)]
 pub struct RawPlaylist {
     id: String,
+    #[serde(default, deserialize_with = "or_default")]
     name: String,
     uri: String,
     images: Option<Vec<Image>>,
@@ -299,6 +327,7 @@ impl From<RawPlaylist> for Card {
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 pub struct Device {
     pub id: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
     pub name: String,
     #[serde(default)]
     pub is_active: bool,
@@ -316,7 +345,7 @@ pub struct RawPlayback {
     progress_ms: Option<u32>,
     #[serde(default)]
     shuffle_state: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     repeat_state: String,
     item: Option<RawTrack>,
     device: Option<Device>,
@@ -363,6 +392,27 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!(&*tracks[0].artists, "X, Y");
         assert_eq!(&*tracks[1].title, "B");
+    }
+
+    #[test]
+    fn missing_details_do_not_spoil_a_page() {
+        let json = r#"{"items":[
+            {"track":{"uri":"spotify:local:1","name":null,"duration_ms":null,
+                      "artists":[{"name":null,"uri":null}],
+                      "album":{"name":null,"uri":null,"images":[{"url":null,"width":null}]}}},
+            {"track":{"uri":"spotify:track:2","name":"B","artists":null,"album":null}},
+            {"track":{"uri":"spotify:track:3","name":["unexpected"]}},
+            {"track":{"uri":"spotify:track:4","name":"D"}}]}"#;
+        let page: Page<Entry> = serde_json::from_str(json).unwrap();
+        assert_eq!(page.items.len(), 4, "paging stays aligned");
+        let tracks: Vec<_> = page.items.into_iter().flatten().filter_map(Entry::compact).collect();
+        let titles: Vec<_> = tracks.iter().map(|t| &*t.title).collect();
+        assert_eq!(titles, ["", "B", "D"]);
+
+        let json = r#"{"items":[{"id":"p","name":null,"uri":"u","images":null,"owner":null},
+            {"id":null,"name":"no address","uri":null}]}"#;
+        let page: Page<RawPlaylist> = serde_json::from_str(json).unwrap();
+        assert_eq!(page.items.into_iter().flatten().count(), 1);
     }
 
     #[test]

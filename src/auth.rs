@@ -1,12 +1,19 @@
 //! Authorization Code with PKCE. There is no client secret, and only the refresh
 //! token is stored, in the operating system's credential store.
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    i18n::tr,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use url::Url;
@@ -19,6 +26,9 @@ const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-lib
                       user-library-modify user-read-recently-played user-top-read";
 const KEYRING_SERVICE: &str = "rustify";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Set to true to stop waiting for the browser.
+pub type Cancel = Arc<AtomicBool>;
 
 #[derive(Deserialize)]
 struct TokenResponse {
@@ -58,15 +68,24 @@ impl Session {
         }
     }
 
-    pub fn sign_in(agent: &ureq::Agent, client_id: &str) -> Result<Self> {
+    pub fn sign_in(agent: &ureq::Agent, client_id: &str, cancel: &AtomicBool) -> Result<Self> {
         let mut session = Self::from_refresh_token(client_id, String::new(), TOKEN);
-        session.authorize(agent, "/callback", SCOPES)?;
+        session.authorize(agent, "/callback", SCOPES, cancel)?;
         entry(client_id)?.set_password(&session.refresh_token)?;
         Ok(session)
     }
 
     /// Opens the browser and waits for the redirect back to this computer.
-    fn authorize(&mut self, agent: &ureq::Agent, path: &str, scopes: &str) -> Result<()> {
+    fn authorize(
+        &mut self,
+        agent: &ureq::Agent,
+        path: &str,
+        scopes: &str,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let client_id = self.client_id.clone();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         // With PKCE any loopback port matches the registered URI as long as the path does.
@@ -87,7 +106,7 @@ impl Session {
         )
         .expect("the authorize URL is valid");
         open::that_detached(url.as_str())?;
-        let code = wait_for_code(&listener, path, &state, SIGN_IN_TIMEOUT)?;
+        let code = wait_for_code(&listener, path, &state, SIGN_IN_TIMEOUT, cancel)?;
         self.request(
             agent,
             &[
@@ -112,8 +131,11 @@ impl Session {
         self.scope.split(' ').any(|scope| scope == "streaming")
     }
 
-    pub fn expire(&mut self) {
-        self.expires = Instant::now();
+    /// Forgets a token that Spotify refused, unless it has been renewed in the meantime.
+    pub fn expire(&mut self, token: &str) {
+        if self.access_token == token {
+            self.expires = Instant::now();
+        }
     }
 
     pub fn access_token(&mut self, agent: &ureq::Agent) -> Result<&str> {
@@ -170,10 +192,14 @@ fn wait_for_code(
     path: &str,
     state: &str,
     timeout: Duration,
+    cancel: &AtomicBool,
 ) -> Result<String> {
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 // Unrelated requests (favicon, port scans) must not end the sign-in.
@@ -187,7 +213,7 @@ fn wait_for_code(
             Err(e) => return Err(e.into()),
         }
     }
-    Err(Error::Other("Sign-in timed out. Try again.".into()))
+    Err(Error::Other(tr("Sign-in timed out. Try again.").into()))
 }
 
 fn answer(mut stream: TcpStream, path: &str, state: &str) -> Option<Result<String>> {
@@ -265,6 +291,15 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_the_browser_can_be_cancelled() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let cancelled = AtomicBool::new(true);
+        let result =
+            wait_for_code(&listener, "/callback", "s", Duration::from_secs(60), &cancelled);
+        assert_eq!(result, Err(Error::Cancelled));
+    }
+
+    #[test]
     fn loopback_ignores_stray_requests_then_returns_the_code() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -276,7 +311,13 @@ mod tests {
             }
         });
         assert_eq!(
-            wait_for_code(&listener, "/callback", "s", Duration::from_secs(5)),
+            wait_for_code(
+                &listener,
+                "/callback",
+                "s",
+                Duration::from_secs(5),
+                &AtomicBool::new(false)
+            ),
             Ok("ok".into())
         );
         browser.join().unwrap();

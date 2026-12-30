@@ -5,7 +5,7 @@ use crate::{
     worker::{Cmd, Emit, Event},
 };
 use crate::{home::Home, worker};
-use std::sync::mpsc::Receiver;
+use std::{collections::HashSet, sync::mpsc::Receiver};
 
 const TOTAL: usize = 5000;
 
@@ -83,10 +83,11 @@ pub fn run(commands: Receiver<Cmd>, emit: Emit) {
         track: Some(track(0)),
         device: Some(device(60)),
     };
+    let mut liked = HashSet::new();
     let home = Home::demo(track, cards);
     for cmd in commands {
         match cmd {
-            Cmd::Restore(_) | Cmd::SignIn(_) => {
+            Cmd::Restore(_) | Cmd::SignIn(..) => {
                 emit(Event::SignedIn);
                 emit(worker::describe(&home, None));
             }
@@ -108,8 +109,18 @@ pub fn run(commands: Receiver<Cmd>, emit: Emit) {
                 emit(worker::describe(&home, None));
                 continue;
             }
-            Cmd::PlaySource(..) => {
+            Cmd::PlayMix(..) => {
                 state.track = Some(track(0));
+                state.progress_ms = 0;
+                state.is_playing = true;
+            }
+            Cmd::PlayLiked(wanted) => {
+                state.track = Some(track(wanted.songs.first().map_or(0, |u| index(u))));
+                state.progress_ms = 0;
+                state.is_playing = true;
+            }
+            Cmd::Jump(uri, _) => {
+                state.track = Some(track(index(&uri)));
                 state.progress_ms = 0;
                 state.is_playing = true;
             }
@@ -118,11 +129,17 @@ pub fn run(commands: Receiver<Cmd>, emit: Emit) {
                 continue;
             }
             Cmd::IsLiked(uri) => {
-                emit(Event::Liked(uri, false));
+                let known = liked.contains(&uri);
+                emit(Event::Liked(uri, known));
                 continue;
             }
-            Cmd::SetLiked(uri, liked) => {
-                emit(Event::Liked(uri, liked));
+            Cmd::SetLiked(uri, on) => {
+                if on {
+                    liked.insert(uri.clone());
+                } else {
+                    liked.remove(&uri);
+                }
+                emit(Event::Liked(uri, on));
                 continue;
             }
             Cmd::Devices => emit(Event::Devices(vec![device(60)])),

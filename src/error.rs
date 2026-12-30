@@ -5,6 +5,8 @@ use std::fmt;
 pub enum Error {
     /// The stored authorisation is no longer valid; the user must sign in again.
     SignedOut,
+    /// The user stopped the sign-in.
+    Cancelled,
     NoDevice,
     /// The sign-in predates a feature that needs a further permission.
     MissingPermission,
@@ -22,6 +24,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SignedOut => f.write_str(tr("Your session has ended. Sign in again.")),
+            Self::Cancelled => f.write_str(tr("Sign-in was cancelled.")),
             Self::NoDevice => f.write_str(tr(
                 "No active playback device. Wait for playback here to start, or pick another device.",
             )),

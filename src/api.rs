@@ -7,7 +7,10 @@ use crate::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 use ureq::{Agent, Body, http::Response};
 
 pub const PAGE: usize = 50;
@@ -80,21 +83,36 @@ pub fn agent() -> Agent {
         .into()
 }
 
+/// Copies share one session, so that they never renew the same token twice.
+#[derive(Clone)]
 pub struct Client {
     agent: Agent,
     base: String,
-    session: Session,
+    session: Arc<Mutex<Session>>,
 }
 
 impl Client {
     pub fn new(agent: Agent, session: Session) -> Self {
-        Self { agent, base: "https://api.spotify.com/v1".into(), session }
+        Self {
+            agent,
+            base: "https://api.spotify.com/v1".into(),
+            session: Arc::new(Mutex::new(session)),
+        }
+    }
+
+    pub fn shares_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.session, &other.session)
+    }
+
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A token for the player, or `None` if the user has to sign in again to allow playback.
     pub fn playback_token(&mut self) -> Result<Option<String>> {
-        let token = self.session.access_token(&self.agent)?.to_owned();
-        Ok(self.session.covers_playback().then_some(token))
+        let mut session = self.session();
+        let token = session.access_token(&self.agent)?.to_owned();
+        Ok(session.covers_playback().then_some(token))
     }
 
     pub fn playlists(&mut self) -> Result<Vec<Card>> {
@@ -185,9 +203,11 @@ impl Client {
         Ok((compact(found.tracks, RawTrack::compact), sections))
     }
 
-    pub fn saved_albums(&mut self) -> Result<Vec<Card>> {
-        let page: Page<SavedAlbum> = self.get("/me/albums", &paging(PAGE, 0))?;
-        Ok(page.items.into_iter().flatten().map(|a| a.album.into()).collect())
+    /// One page of the saved albums, and whether there are more.
+    pub fn saved_albums(&mut self, offset: usize) -> Result<(Vec<Card>, bool)> {
+        let page: Page<SavedAlbum> = self.get("/me/albums", &paging(PAGE, offset))?;
+        let more = page.next.is_some() && !page.items.is_empty();
+        Ok((page.items.into_iter().flatten().map(|a| a.album.into()).collect(), more))
     }
 
     pub fn recent(&mut self) -> Result<Vec<Recent>> {
@@ -312,7 +332,8 @@ impl Client {
     ) -> Result<Response<Body>> {
         let mut retried = false;
         loop {
-            let auth = format!("Bearer {}", self.session.access_token(&self.agent)?);
+            let token = self.session().access_token(&self.agent)?.to_owned();
+            let auth = format!("Bearer {token}");
             let url = format!("{}{path}", self.base);
             let query = query.iter().map(|(k, v)| (*k, v.as_str()));
             let mut res = match method {
@@ -343,7 +364,7 @@ impl Client {
             }
             if status == 401 && !retried {
                 retried = true;
-                self.session.expire();
+                self.session().expire(&token);
                 continue;
             }
             return Err(failure(status, &mut res));
@@ -395,7 +416,7 @@ fn sections<const N: usize>(sections: [(&'static str, Vec<Card>); N]) -> Vec<Sec
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -403,10 +424,12 @@ mod tests {
         thread::JoinHandle,
     };
 
-    const TOKEN: &str = r#"{"access_token":"t","expires_in":3600}"#;
+    pub const TOKEN: &str = r#"{"access_token":"t","expires_in":3600}"#;
 
     /// Serves the given responses in order and returns the requests it received.
-    fn serve(responses: Vec<(&'static str, &'static str)>) -> (Client, JoinHandle<Vec<String>>) {
+    pub fn serve(
+        responses: Vec<(&'static str, &'static str)>,
+    ) -> (Client, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -429,7 +452,7 @@ mod tests {
             seen
         });
         let session = Session::from_refresh_token("id", "refresh".into(), &format!("{base}/token"));
-        (Client { agent: agent(), base, session }, handle)
+        (Client { base, ..Client::new(agent(), session) }, handle)
     }
 
     #[test]
@@ -445,6 +468,22 @@ mod tests {
         assert!(seen[0].contains("grant_type=refresh_token"));
         assert!(seen[3].starts_with("get /me/tracks?limit=50&offset=50 "));
         assert!(seen[3].contains("authorization: bearer t"));
+    }
+
+    #[test]
+    fn saved_albums_come_in_pages() {
+        let (mut c, h) = serve(vec![
+            ("200 OK", TOKEN),
+            (
+                "200 OK",
+                r#"{"items":[{"album":{"id":"l","name":"L","uri":"u"}}],"total":60,"next":"n"}"#,
+            ),
+            ("200 OK", r#"{"items":[],"total":60,"next":null}"#),
+        ]);
+        let (albums, more) = c.saved_albums(0).unwrap();
+        assert!(albums.len() == 1 && more);
+        assert!(!c.saved_albums(50).unwrap().1);
+        assert!(h.join().unwrap()[2].starts_with("get /me/albums?limit=50&offset=50 "));
     }
 
     #[test]

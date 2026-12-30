@@ -31,6 +31,13 @@ The pictures show invented demo data.
 - Optional lyrics, off until you turn them on
 - English and Turkish
 
+| Keys | What they do |
+| --- | --- |
+| Space | Play or pause |
+| Ctrl + → / ← | Next or previous song |
+| Ctrl + ↑ / ↓ | Louder or quieter |
+| Ctrl + K | Search |
+
 Not there yet: podcasts, editing playlists, friends' activity.
 
 ## First start
@@ -110,7 +117,7 @@ It is not signed, so Windows SmartScreen warns about it.
 | `auth.rs` | Browser sign-in with PKCE; the refresh token goes to the system credential store |
 | `api.rs` | The Web API calls, blocking |
 | `engine.rs` | Plays audio with the Web Playback SDK, as a Connect device named Rustify |
-| `worker.rs` | One network thread that sleeps until the UI asks for something |
+| `worker.rs` | Two network threads, for pages and for playback, that sleep until the UI asks for something |
 | `app.rs` | What the app knows and does |
 | `view.rs` | The egui pages; only visible rows and cards are drawn |
 | `home.rs` | The home page and the mixes |

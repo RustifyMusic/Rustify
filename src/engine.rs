@@ -87,6 +87,12 @@ fn script(control: &Control) -> Option<String> {
     Some(format!("run((player) => player.{action})"))
 }
 
+/// The page that hosts the player, which starts at this volume.
+fn page(volume: u8) -> String {
+    let volume = f32::from(volume.min(100)) / 100.0;
+    include_str!("player.html").replace("START_VOLUME", &volume.to_string())
+}
+
 #[cfg(windows)]
 pub use webview::Player;
 
@@ -101,7 +107,6 @@ mod webview {
         raw_window_handle::HasWindowHandle,
     };
 
-    const PAGE: &str = include_str!("player.html");
     /// Served by the app itself. Decryption is only available to secure origins.
     const ORIGIN: &str = "https://rustify.localhost/";
 
@@ -112,15 +117,16 @@ mod webview {
 
     impl Player {
         /// Must be called on the thread that owns the window.
-        pub fn new(window: &impl HasWindowHandle, emit: Emit) -> Result<Self, String> {
+        pub fn new(window: &impl HasWindowHandle, emit: Emit, volume: u8) -> Result<Self, String> {
+            let page = page(volume);
             let data = directories::ProjectDirs::from("", "", "rustify")
                 .map(|dirs| dirs.data_local_dir().join("webview"));
             let mut context = WebContext::new(data);
             let view = WebViewBuilder::new_with_web_context(&mut context)
-                .with_custom_protocol("rustify".into(), |_, _| {
+                .with_custom_protocol("rustify".into(), move |_, _| {
                     Response::builder()
                         .header("Content-Type", "text/html; charset=utf-8")
-                        .body(Cow::Borrowed(PAGE.as_bytes()))
+                        .body(Cow::Owned(page.clone().into_bytes()))
                         .expect("the page response is valid")
                 })
                 .with_https_scheme(true)
@@ -173,8 +179,8 @@ pub struct Player;
 
 #[cfg(not(windows))]
 impl Player {
-    pub fn new<W>(_window: &W, _emit: Emit) -> Result<Self, String> {
-        let _ = event;
+    pub fn new<W>(_window: &W, _emit: Emit, volume: u8) -> Result<Self, String> {
+        let _ = (event, page(volume));
         Err("Playback on this computer is only available on Windows for now.".into())
     }
 
@@ -213,6 +219,12 @@ mod tests {
             Event::Engine(State::NeedsPermission)
         ));
         assert!(matches!(event("nonsense"), Event::Engine(State::Failed(_))));
+    }
+
+    #[test]
+    fn the_player_starts_at_the_saved_volume() {
+        assert!(page(30).contains("volume: 0.3,"));
+        assert!(page(0).contains("volume: 0,"));
     }
 
     #[test]

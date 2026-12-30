@@ -36,7 +36,9 @@ struct Wish {
     select: Option<usize>,
     link: Option<String>,
     enqueue: Option<String>,
-    like: Option<String>,
+    like: Option<(String, bool)>,
+    /// The song whose menu was opened, which shows whether the song is liked.
+    ask: Option<String>,
     toggle: bool,
     more: bool,
 }
@@ -48,6 +50,7 @@ impl App {
             self.sign_in(ui);
             return;
         }
+        self.shortcuts(ui.ctx());
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, BLACK);
         let top = area.with_max_y(area.top() + 60.0);
@@ -60,6 +63,7 @@ impl App {
         let library = body.with_max_x(body.left() + library_width);
         let mut main = body.with_min_x(library.right() + GAP);
         let roomy = main.width() - 308.0 >= 480.0;
+        self.queue_covers = !roomy;
         if roomy && (self.queue_open || (self.current().is_some() && body.width() > 1100.0)) {
             let side = body.with_min_x(body.right() - 300.0);
             main.max.x = side.left() - GAP;
@@ -73,9 +77,11 @@ impl App {
         if shown < 1.0 {
             ui.ctx().request_repaint();
         }
-        panel(ui, main, "main", 0.0, |ui| {
+        let covered = self.queue_open && self.queue_covers;
+        panel(ui, main, "main", if covered { 16.0 } else { 0.0 }, |ui| {
             ui.set_opacity(egui::emath::easing::cubic_out(shown));
             match self.place() {
+                _ if covered => self.queue_panel(ui),
                 _ if self.lyrics_open => self.lyrics_page(ui),
                 Place::Home => self.home_page(ui),
                 Place::Settings => self.settings_page(ui),
@@ -84,6 +90,34 @@ impl App {
         });
         section(ui, bottom, "player", |ui| self.player_bar(ui));
         self.schedule(ui.ctx());
+    }
+
+    /// The keys of Spotify's own app. Text fields and focused buttons come first.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() {
+            return;
+        }
+        let space = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none())
+        };
+        let focused = ctx.memory(|m| m.focused().is_some());
+        if !focused && self.current().is_some() && ctx.input(|i| i.events.iter().any(space)) {
+            self.control(if self.is_playing() { Control::Pause } else { Control::Resume });
+        }
+        let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+        if pressed(Key::ArrowRight) {
+            self.control(Control::Next);
+        }
+        if pressed(Key::ArrowLeft) {
+            self.control(Control::Previous);
+        }
+        if pressed(Key::ArrowUp) {
+            self.nudge_volume(5);
+        }
+        if pressed(Key::ArrowDown) {
+            self.nudge_volume(-5);
+        }
     }
 
     /// Repaints and polls only while the window can be seen and something is playing.
@@ -123,8 +157,11 @@ impl App {
         if let Some(uri) = wish.enqueue {
             self.enqueue(&uri);
         }
-        if let Some(uri) = wish.like {
-            self.send(Cmd::SetLiked(uri, true));
+        if let Some((uri, liked)) = wish.like {
+            self.send(Cmd::SetLiked(uri, liked));
+        }
+        if let Some(uri) = wish.ask {
+            self.send(Cmd::IsLiked(uri));
         }
         if let Some(url) = wish.link {
             self.browse(&url);
@@ -150,6 +187,24 @@ impl App {
                 if self.screen == Screen::Waiting {
                     ui.spinner();
                     ui.label(tr("Connecting. If a browser window opened, approve access there."));
+                    ui.add_space(8.0);
+                    if self.can_cancel() && ui.button(tr("Cancel")).clicked() {
+                        self.cancel_sign_in();
+                    }
+                    return;
+                }
+                if self.screen == Screen::Offline {
+                    ui.label(tr("Spotify could not be reached. You are still signed in."));
+                    ui.add_space(8.0);
+                    let text = RichText::new(tr("Try again")).font(bold(15.0)).color(BLACK);
+                    if ui.add(egui::Button::new(text).fill(ACCENT).corner_radius(20)).clicked() {
+                        self.reconnect();
+                    }
+                    ui.add_space(8.0);
+                    if ui.button(tr("Sign in again")).clicked() {
+                        self.begin_sign_in();
+                    }
+                    self.error_line(ui);
                     return;
                 }
                 ui.label(tr("Rustify uses your own Spotify developer app. Premium is required."));
@@ -171,10 +226,9 @@ impl App {
                 let text = RichText::new(tr("Sign in")).font(bold(15.0)).color(BLACK);
                 let button = egui::Button::new(text).fill(ACCENT).corner_radius(20);
                 if ui.add_enabled(is_client_id(&id), button).clicked() {
-                    self.config.client_id = id.clone();
+                    self.config.client_id = id;
+                    self.begin_sign_in();
                     self.error = self.config.save().err().map(|e| e.to_string());
-                    self.screen = Screen::Waiting;
-                    self.send(Cmd::SignIn(id));
                 }
                 self.error_line(ui);
             });
@@ -419,8 +473,7 @@ impl App {
             if matches!(self.engine_state, engine::State::Failed(_)) {
                 self.engine_state = engine::State::Connecting;
             } else {
-                self.screen = Screen::Waiting;
-                self.send(Cmd::SignIn(self.config.client_id.clone()));
+                self.begin_sign_in();
             }
         }
     }
@@ -432,21 +485,44 @@ impl App {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
             icon(ui.painter(), Icon::Library, rect.center(), 18.0, MUTED);
             ui.label(RichText::new(tr("Your Library")).font(bold(16.0)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let sorted = self.config.sort_library;
+                if icon_button(ui, Icon::Sort, tr("Sort by title"), sorted).clicked() {
+                    self.config.sort_library = !sorted;
+                }
+            });
         });
+        ui.horizontal(|ui| {
+            for (kind, name) in [(Kind::Playlist, "Playlists"), (Kind::Album, "Albums")] {
+                let on = self.only == Some(kind);
+                if ui.selectable_label(on, RichText::new(tr(name)).font(regular(13.0))).clicked() {
+                    self.only = (!on).then_some(kind);
+                }
+            }
+        });
+        let field = egui::TextEdit::singleline(&mut self.filter)
+            .id(Id::unique("library filter"))
+            .hint_text(tr("Search your library"))
+            .desired_width(f32::INFINITY);
+        ui.add(field);
         ui.add_space(6.0);
         let open = match self.place() {
             Place::List(source, _) => Some(source.clone()),
             Place::Home | Place::Settings => None,
         };
         let cards = std::mem::take(&mut self.library);
+        let shown = shown_cards(&cards, &self.filter, self.only, self.config.sort_library);
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             let note = tr("Content from Spotify");
             ui.label(RichText::new(note).font(regular(11.0)).color(MUTED));
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                if shown.is_empty() && !cards.is_empty() {
+                    ui.label(RichText::new(tr("Nothing found")).color(MUTED));
+                }
                 let scroll = egui::ScrollArea::vertical().auto_shrink(false);
-                scroll.show_rows(ui, 64.0, cards.len(), |ui, rows| {
-                    for card in &cards[rows] {
+                scroll.show_rows(ui, 64.0, shown.len(), |ui, rows| {
+                    for card in shown[rows].iter().map(|i| &cards[*i]) {
                         let place = Place::card(card);
                         let on = matches!(&place, Place::List(s, _) if open.as_ref() == Some(s));
                         if library_row(ui, &mut self.covers, card, on).clicked() {
@@ -503,7 +579,7 @@ impl App {
         let clip = ui.max_rect();
         let count = self.tracks.len();
         let songs_end = HEADER + count as f32 * ROW;
-        let more = !source.endless() && self.offset < self.total && count > 0;
+        let more = self.stalled || (!source.endless() && self.offset < self.total && count > 0);
         let sections_top = songs_end + if more { MORE } else { 0.0 } + 8.0;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let scroll = egui::ScrollArea::vertical().id_salt(("list", self.opened));
@@ -527,12 +603,14 @@ impl App {
                 );
                 self.track(ui, i, rect, &mut wish);
             }
-            if source.endless() && self.offset < self.total && last + 20 >= count {
+            let ahead = source.endless() && !self.stalled && self.offset < self.total;
+            if ahead && last + 20 >= count {
                 wish.more = true;
             }
             if more {
                 let at = pos2(area.left() + 24.0, area.top() + songs_end + 8.0);
-                let text = RichText::new(tr("Show more songs")).font(bold(14.0)).color(MUTED);
+                let text = if self.stalled { "Try again" } else { "Show more songs" };
+                let text = RichText::new(tr(text)).font(bold(14.0)).color(MUTED);
                 let button = egui::Button::new(text).frame(false);
                 wish.more |= ui.put(Rect::from_min_size(at, vec2(260.0, 34.0)), button).clicked();
             }
@@ -540,7 +618,7 @@ impl App {
                 let center = header.center_bottom() + vec2(0.0, 40.0);
                 if self.loading {
                     skeleton(ui, header.bottom(), area.x_range());
-                } else if self.sections.is_empty() {
+                } else if self.sections.is_empty() && !self.stalled {
                     let (text, align) = (tr("No songs to show"), Align2::CENTER_CENTER);
                     ui.painter().text(center, align, text, regular(15.0), MUTED);
                 }
@@ -588,6 +666,11 @@ impl App {
         if response.double_clicked() || enter {
             wish.play = Some(i);
         }
+        if response.secondary_clicked() {
+            wish.ask = Some(track.uri.to_string());
+        }
+        let in_liked = matches!(self.place(), Place::List(Source::Liked, _));
+        let liked = self.is_liked(&track.uri).unwrap_or(in_liked);
         response.context_menu(|ui| {
             if ui.button(tr("Play")).clicked() {
                 wish.play = Some(i);
@@ -595,8 +678,9 @@ impl App {
             if ui.button(tr("Add to queue")).clicked() {
                 wish.enqueue = Some(track.uri.to_string());
             }
-            if ui.button(tr("Save to Liked Songs")).clicked() {
-                wish.like = Some(track.uri.to_string());
+            let name = if liked { "Remove from Liked Songs" } else { "Save to Liked Songs" };
+            if ui.button(tr(name)).clicked() {
+                wish.like = Some((track.uri.to_string(), !liked));
             }
             ui.separator();
             if artist.is_some() && ui.button(tr("Go to artist")).clicked() {
@@ -780,19 +864,25 @@ impl App {
         ui.label(RichText::new(tr("Queue")).font(bold(16.0)));
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut jump = None;
         egui::ScrollArea::vertical().id_salt("queue").auto_shrink(false).show(ui, |ui| {
             let covers = &mut self.covers;
             if let Some(track) = self.playback.as_ref().and_then(|p| p.track.as_ref()) {
                 ui.label(RichText::new(tr("Now playing")).font(bold(14.0)));
-                small_row(ui, covers, track, ACCENT);
+                small_row(ui, covers, track, ACCENT, None);
                 ui.add_space(14.0);
             }
             let title = if self.queue.is_empty() { "The queue is empty" } else { "Next up" };
             ui.label(RichText::new(tr(title)).font(bold(14.0)));
-            for track in &self.queue {
-                small_row(ui, covers, track, TEXT);
+            for (i, track) in self.queue.iter().enumerate() {
+                if small_row(ui, covers, track, TEXT, Some(Id::unique(("queue", i)))) {
+                    jump = Some(i);
+                }
             }
         });
+        if let Some(i) = jump {
+            self.jump(i);
+        }
     }
 
     fn player_bar(&mut self, ui: &mut Ui) {
@@ -1044,6 +1134,41 @@ fn card_cover(ui: &Ui, covers: &mut Covers, rect: Rect, card: &Card) -> Option<C
         Kind::Artist => cover(ui, covers, rect, &card.cover, 255),
         _ => cover(ui, covers, rect, &card.cover, 4),
     }
+}
+
+/// Letters as they are compared in the library: "sarki" finds "Şarkı".
+fn plain(text: &str) -> String {
+    let lower = text.chars().flat_map(char::to_lowercase);
+    // The dot that is left over from a lower-case "İ".
+    let letters = lower.filter(|c| *c != '\u{307}').map(|c| match c {
+        'ı' | 'î' => 'i',
+        'ş' => 's',
+        'ğ' => 'g',
+        'ç' => 'c',
+        'ü' | 'û' => 'u',
+        'ö' => 'o',
+        'â' => 'a',
+        c => c,
+    });
+    letters.collect()
+}
+
+/// Positions of the library's cards that match, in the order to show them. The liked songs stay
+/// at the top and count as a playlist.
+fn shown_cards(cards: &[Card], filter: &str, only: Option<Kind>, sorted: bool) -> Vec<usize> {
+    let filter = plain(filter.trim());
+    let kind = |c: &Card| if c.kind == Kind::Liked { Kind::Playlist } else { c.kind };
+    let matches = |c: &Card| {
+        only.is_none_or(|only| kind(c) == only)
+            && (filter.is_empty()
+                || plain(&c.title).contains(&filter)
+                || plain(&c.detail).contains(&filter))
+    };
+    let mut shown: Vec<usize> = (0..cards.len()).filter(|i| matches(&cards[*i])).collect();
+    if sorted {
+        shown.sort_by_cached_key(|i| (cards[*i].kind != Kind::Liked, plain(&cards[*i].title)));
+    }
+    shown
 }
 
 fn library_row(ui: &mut Ui, covers: &mut Covers, card: &Card, on: bool) -> egui::Response {
@@ -1307,15 +1432,30 @@ fn quick_tile(
     }
 }
 
-fn small_row(ui: &mut Ui, covers: &mut Covers, track: &Track, color: Color32) {
-    let size = vec2(ui.available_width(), 56.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+/// A song in the queue. With an ID it is a button; returns whether it was clicked.
+fn small_row(
+    ui: &mut Ui,
+    covers: &mut Covers,
+    track: &Track,
+    color: Color32,
+    button: Option<Id>,
+) -> bool {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 56.0));
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let (id, sense, role) = match button {
+        Some(id) => (id, Sense::click(), egui::Role::Button),
+        None => (ui.scope_id().with("now playing"), Sense::hover(), egui::Role::Label),
+    };
+    let response = ui.interact(rect, id, sense);
     response.widget_info(|| {
         let label = format!("{}, {}", track.title, track.artists);
-        egui::WidgetInfo::labeled(egui::Role::Label, true, label)
+        egui::WidgetInfo::labeled(role, true, label)
     });
-    if !ui.is_rect_visible(rect) {
-        return;
+    if button.is_some() {
+        hover_fill(ui, &response, 4.0, 25);
+        focus_ring(ui, &response, 4);
     }
     let tile = Rect::from_min_size(rect.min + vec2(0.0, 8.0), Vec2::splat(40.0));
     cover(ui, covers, tile, &track.cover, 4);
@@ -1323,6 +1463,7 @@ fn small_row(ui: &mut Ui, covers: &mut Covers, track: &Track, color: Color32) {
     let width = rect.right() - x;
     line(ui, pos2(x, y - 10.0), width, &track.title, regular(14.5), color);
     line(ui, pos2(x, y + 10.0), width, &track.artists, regular(12.5), MUTED);
+    response.clicked()
 }
 
 fn section(ui: &mut Ui, rect: Rect, id: &str, add: impl FnOnce(&mut Ui)) {
@@ -1446,6 +1587,24 @@ fn web_link(uri: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_library_can_be_narrowed_and_sorted() {
+        let card = |kind, title: &str| Card { kind, title: title.into(), ..Card::liked() };
+        let cards = [
+            card(Kind::Liked, "Zzz"),
+            card(Kind::Playlist, "Şarkılar"),
+            card(Kind::Album, "Işık"),
+            card(Kind::Playlist, "İyi günler"),
+            card(Kind::Album, "Çocuk"),
+        ];
+        assert_eq!(shown_cards(&cards, "", None, false), [0, 1, 2, 3, 4]);
+        assert_eq!(shown_cards(&cards, "", None, true), [0, 4, 2, 3, 1]);
+        assert_eq!(shown_cards(&cards, " SARKI ", None, false), [1]);
+        assert_eq!(shown_cards(&cards, "iyi", None, false), [3]);
+        assert_eq!(shown_cards(&cards, "", Some(Kind::Playlist), false), [0, 1, 3]);
+        assert_eq!(shown_cards(&cards, "x", None, true), [0usize; 0]);
+    }
 
     #[test]
     fn clock_pads_seconds() {

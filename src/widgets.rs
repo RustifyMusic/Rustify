@@ -110,6 +110,7 @@ pub enum Icon {
     Volume,
     Heart,
     Library,
+    Sort,
     Queue,
     Lyrics,
     Back,
@@ -192,6 +193,11 @@ pub fn icon(painter: &egui::Painter, icon: Icon, c: Pos2, s: f32, color: Color32
             painter.circle_filled(at(-3.0, -2.2), 3.7 * u, color);
             painter.circle_filled(at(3.0, -2.2), 3.7 * u, color);
             fill(vec![at(-6.1, -0.2), at(0.0, -2.5), at(6.1, -0.2), at(0.0, 6.8)]);
+        }
+        Icon::Sort => {
+            path(vec![at(-7.0, -5.0), at(7.0, -5.0)]);
+            path(vec![at(-7.0, 0.0), at(3.0, 0.0)]);
+            path(vec![at(-7.0, 5.0), at(-1.0, 5.0)]);
         }
         Icon::Queue => {
             block(-7.0, -6.5, 14.0, 5.0);

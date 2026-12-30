@@ -101,6 +101,17 @@ fn turkish(text: &str) -> Option<&'static str> {
         "Sign out" => "Çıkış yap",
         "Sign in" => "Giriş yap",
         "Dismiss" => "Kapat",
+        "Cancel" => "Vazgeç",
+        "Try again" => "Yeniden dene",
+        "Spotify could not be reached. You are still signed in." => {
+            "Spotify'a ulaşılamadı. Oturumun hâlâ açık."
+        }
+        "Sign in again" => "Yeniden giriş yap",
+        "Sign-in was cancelled." => "Giriş iptal edildi.",
+        "Sign-in timed out. Try again." => "Giriş süresi doldu. Yeniden dene.",
+        "Sort by title" => "Ada göre sırala",
+        "Search your library" => "Kitaplığında ara",
+        "Nothing found" => "Sonuç yok",
         "Content from Spotify" => "İçerik Spotify'dan",
         "Allow playback here" => "Burada çalmaya izin ver",
         "Retry playback here" => "Oynatıcıyı yeniden dene",

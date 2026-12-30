@@ -25,12 +25,14 @@ fn main() -> eframe::Result {
         start_log(&path);
         log::debug!("started");
     }
+    let config = config::Config::load();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title("Rustify")
             .with_icon(window_icon())
-            .with_inner_size([1280.0, 800.0])
+            .with_inner_size(config.window.unwrap_or([1280.0, 800.0]))
+            .with_maximized(config.maximized)
             .with_min_inner_size([820.0, 560.0]),
         ..Default::default()
     };

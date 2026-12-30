@@ -30,7 +30,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   send({ type: "step", name: "SDK loaded" });
   player = new Spotify.Player({
     name: "Rustify",
-    volume: 0.5,
+    volume: START_VOLUME,
     enableMediaSession: true,
     getOAuthToken: (callback) => { waiting.push(callback); send({ type: "token" }); },
   });

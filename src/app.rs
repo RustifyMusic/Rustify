@@ -1,16 +1,18 @@
 //! What the app knows and what it does. Drawing is in `view.rs`.
 use crate::{
     api::{Control, Source},
+    auth::Cancel,
     config::Config,
     covers::Covers,
     engine, i18n,
     lyrics::{self, Lyrics},
     model::*,
-    worker::{self, Cmd, Event},
+    worker::{self, Cmd, Commands, Event, PlayLiked},
 };
 use eframe::egui::{self, TextureHandle, TextureOptions};
 use std::{
-    sync::mpsc::{Receiver, Sender},
+    collections::HashMap,
+    sync::{atomic::Ordering, mpsc::Receiver},
     time::Instant,
 };
 
@@ -18,6 +20,8 @@ use std::{
 pub enum Screen {
     SignIn,
     Waiting,
+    /// Signed in, but Spotify cannot be reached.
+    Offline,
     Library,
 }
 
@@ -63,13 +67,17 @@ impl Place {
 }
 
 pub struct App {
-    commands: Sender<Cmd>,
+    commands: Commands,
     events: Receiver<Event>,
     pub covers: Covers,
     pub mark: TextureHandle,
     pub config: Config,
     pub screen: Screen,
     pub error: Option<String>,
+    /// Whether there is a library to go back to when a further sign-in is given up.
+    signed_in: bool,
+    /// Stops the sign-in that waits for the browser.
+    cancel: Option<Cancel>,
 
     /// Visited pages and the position of the current one.
     pub history: Vec<Place>,
@@ -78,6 +86,9 @@ pub struct App {
     /// Taken out while it is drawn, so that nothing is copied for each frame.
     pub home: Vec<Section>,
     pub library: Vec<Card>,
+    /// What the library is narrowed down to.
+    pub filter: String,
+    pub only: Option<Kind>,
     pub user: User,
     home_at: Instant,
 
@@ -88,6 +99,8 @@ pub struct App {
     pub offset: usize,
     pub total: usize,
     pub loading: bool,
+    /// Loading failed; the user can try again.
+    pub stalled: bool,
     pub selected: Option<usize>,
     /// Counts opened lists, so that each starts scrolled to the top.
     pub opened: u64,
@@ -101,8 +114,10 @@ pub struct App {
     playing_from: Option<Source>,
     pub queue: Vec<Track>,
     pub queue_open: bool,
-    /// The song whose liked state is known, and that state.
-    liked: Option<(String, bool)>,
+    /// Whether the window is too narrow to show the queue beside the page.
+    pub queue_covers: bool,
+    /// The songs whose liked state is known.
+    liked: HashMap<String, bool>,
     pub lyrics_open: bool,
     /// The song whose text is loaded or loading.
     lyrics: Option<(String, Lyrics)>,
@@ -132,7 +147,7 @@ impl App {
         i18n::set(&config.language);
         let restore = demo || !config.client_id.is_empty();
         if restore {
-            let _ = commands.send(Cmd::Restore(config.client_id.clone()));
+            commands.send(Cmd::Restore(config.client_id.clone()));
         }
         Self {
             commands,
@@ -142,11 +157,15 @@ impl App {
             config,
             screen: if restore { Screen::Waiting } else { Screen::SignIn },
             error: None,
+            signed_in: false,
+            cancel: None,
             history: vec![Place::Home],
             at: 0,
             search: String::new(),
             home: Vec::new(),
             library: Vec::new(),
+            filter: String::new(),
+            only: None,
             user: User::default(),
             home_at: Instant::now(),
             tracks: Vec::new(),
@@ -154,6 +173,7 @@ impl App {
             offset: 0,
             total: 0,
             loading: false,
+            stalled: false,
             selected: None,
             opened: 0,
             opened_at: Instant::now(),
@@ -164,7 +184,8 @@ impl App {
             playing_from: None,
             queue: Vec::new(),
             queue_open: false,
-            liked: None,
+            queue_covers: false,
+            liked: HashMap::new(),
             lyrics_open: false,
             lyrics: None,
             sung: None,
@@ -180,7 +201,51 @@ impl App {
     }
 
     pub fn send(&self, cmd: Cmd) {
-        let _ = self.commands.send(cmd);
+        self.commands.send(cmd);
+    }
+
+    /// Opens the browser to sign in. An earlier attempt that still waits for it ends.
+    pub fn begin_sign_in(&mut self) {
+        self.stop_waiting();
+        let cancel = Cancel::default();
+        self.cancel = Some(cancel.clone());
+        self.error = None;
+        self.screen = Screen::Waiting;
+        self.send(Cmd::SignIn(self.config.client_id.clone(), cancel));
+    }
+
+    fn stop_waiting(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub fn cancel_sign_in(&mut self) {
+        self.stop_waiting();
+        self.leave_waiting();
+    }
+
+    /// Goes back to where a sign-in that came to nothing was started.
+    fn leave_waiting(&mut self) {
+        if self.screen != Screen::Waiting {
+            return;
+        }
+        self.screen = if self.signed_in { Screen::Library } else { Screen::SignIn };
+        // The player was closed for the sign-in.
+        if self.signed_in && matches!(self.engine_state, engine::State::Ready(_)) {
+            self.engine_state = engine::State::Connecting;
+        }
+    }
+
+    /// Uses the stored sign-in again after Spotify could not be reached.
+    pub fn reconnect(&mut self) {
+        self.error = None;
+        self.screen = Screen::Waiting;
+        self.send(Cmd::Restore(self.config.client_id.clone()));
     }
 
     pub fn place(&self) -> &Place {
@@ -210,12 +275,14 @@ impl App {
             self.send(Cmd::Home(0));
         }
         self.lyrics_open = false;
+        self.queue_open &= !self.queue_covers;
         self.tracks = Vec::new();
         self.sections = Vec::new();
         self.offset = 0;
         self.total = 0;
         self.selected = None;
         self.loading = false;
+        self.stalled = false;
         self.opened += 1;
         self.opened_at = Instant::now();
         self.load_more();
@@ -225,6 +292,7 @@ impl App {
         if let Place::List(source, _) = self.place() {
             let source = source.clone();
             self.loading = true;
+            self.stalled = false;
             self.send(Cmd::Tracks(source, self.offset));
         }
     }
@@ -245,7 +313,7 @@ impl App {
     }
 
     pub fn is_liked(&self, uri: &str) -> Option<bool> {
-        self.liked.as_ref().filter(|(known, _)| known == uri).map(|(_, liked)| *liked)
+        self.liked.get(uri).copied()
     }
 
     pub fn toggle_queue(&mut self) {
@@ -257,6 +325,7 @@ impl App {
 
     pub fn toggle_lyrics(&mut self) {
         self.lyrics_open = !self.lyrics_open;
+        self.queue_open &= !self.queue_covers;
         self.load_lyrics();
     }
 
@@ -288,6 +357,36 @@ impl App {
         self.send(Cmd::Enqueue(uri.into(), self.target()));
     }
 
+    /// Skips ahead to a song in the queue.
+    pub fn jump(&self, index: usize) {
+        if let Some(track) = self.queue.get(index) {
+            self.send(Cmd::Jump(track.uri.to_string(), index));
+        }
+    }
+
+    /// Changes the volume by some percent, if the device allows it.
+    pub fn nudge_volume(&mut self, by: i8) {
+        let device = self.playback.as_mut().and_then(|p| p.device.as_mut());
+        let Some(volume) = device.and_then(|d| d.volume_percent.as_mut()) else { return };
+        *volume = volume.saturating_add_signed(by).min(100);
+        let control = Control::Volume(*volume);
+        self.control(control);
+    }
+
+    /// Remembers the window for the next start.
+    fn note_window(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            let window = i.viewport();
+            if window.minimized == Some(true) {
+                return;
+            }
+            self.config.maximized = window.maximized == Some(true);
+            if let (false, Some(rect)) = (self.config.maximized, window.inner_rect) {
+                self.config.window = Some(rect.size().into());
+            }
+        });
+    }
+
     fn set_playback(&mut self, playback: Option<Playback>) {
         let before = self.current().map(|t| t.uri.clone());
         self.playback = playback;
@@ -309,6 +408,8 @@ impl App {
             match event {
                 Event::SignedIn => {
                     self.screen = Screen::Library;
+                    self.signed_in = true;
+                    self.cancel = None;
                     self.error = None;
                     self.send(Cmd::Devices);
                     self.wants_permission = false;
@@ -321,15 +422,27 @@ impl App {
                 }
                 Event::SignedOut => {
                     self.screen = Screen::SignIn;
+                    self.signed_in = false;
                     self.home = Vec::new();
                     self.library = Vec::new();
                     self.queue = Vec::new();
-                    self.liked = None;
+                    self.liked.clear();
+                    self.user = User::default();
                     self.tracks = Vec::new();
                     self.playback = None;
                     self.player = None;
                     self.engine_state = engine::State::Off;
                     self.devices = Vec::new();
+                }
+                Event::SignInFailed(e) => {
+                    self.cancel = None;
+                    self.leave_waiting();
+                    self.error = Some(e.to_string());
+                }
+                Event::Unreachable(e) => {
+                    self.cancel = None;
+                    self.screen = Screen::Offline;
+                    self.error = Some(e.to_string());
                 }
                 Event::Home(page) => {
                     self.home = page.sections;
@@ -340,7 +453,9 @@ impl App {
                     }
                 }
                 Event::Queue(queue) => self.queue = queue,
-                Event::Liked(uri, liked) => self.liked = Some((uri, liked)),
+                Event::Liked(uri, liked) => {
+                    self.liked.insert(uri, liked);
+                }
                 Event::Lyrics(uri, lyrics) => {
                     if self.lyrics.as_ref().is_some_and(|(wanted, _)| *wanted == uri) {
                         self.lyrics = Some((uri, lyrics));
@@ -370,11 +485,13 @@ impl App {
                             self.total = if page.received == 0 { self.offset } else { page.total };
                         }
                         Err(e) => {
-                            self.total = self.offset;
+                            self.stalled = true;
                             self.error = Some(e.to_string());
                         }
                     }
                 }
+                // An answer that was under way while the user signed out.
+                Event::Playback(_) if !self.signed_in => {}
                 Event::Playback(playback) => {
                     // The local player reports sooner and more precisely than the Web API.
                     let device = playback.as_ref().and_then(|p| p.device.as_ref());
@@ -395,6 +512,8 @@ impl App {
                     }
                 }
                 Event::LocalPlayback(Some(playback)) => {
+                    let volume = playback.device.as_ref().and_then(|d| d.volume_percent);
+                    self.config.volume = volume.or(self.config.volume);
                     self.set_playback(Some(playback));
                 }
                 Event::LocalPlayback(None) => {
@@ -411,12 +530,7 @@ impl App {
                     self.engine_state = state;
                 }
                 Event::Devices(devices) => self.devices = devices,
-                Event::Failed(e) => {
-                    if self.screen == Screen::Waiting {
-                        self.screen = Screen::SignIn;
-                    }
-                    self.error = Some(e.to_string());
-                }
+                Event::Failed(e) => self.error = Some(e.to_string()),
             }
         }
     }
@@ -452,16 +566,23 @@ impl App {
     pub fn play(&mut self, index: usize) {
         let Place::List(source, _) = self.place().clone() else { return };
         let Some(track) = self.tracks.get(index) else { return };
-        let control = match &source {
+        let onwards = self.tracks[index..].iter().take(worker::SONGS);
+        let onwards = onwards.map(|t| t.uri.to_string());
+        match &source {
             Source::Playlist { uri, .. } | Source::Album { uri, .. } => {
-                Control::PlayContext { context: uri.clone(), track: track.uri.to_string() }
+                let track = track.uri.to_string();
+                self.control(Control::PlayContext { context: uri.clone(), track });
             }
-            _ => Control::PlayTracks(
-                self.tracks[index..].iter().take(50).map(|t| t.uri.to_string()).collect(),
-            ),
-        };
+            Source::Liked => self.play_liked(onwards.collect(), self.offset),
+            _ => self.control(Control::PlayTracks(onwards.collect())),
+        }
         self.playing_from = Some(source);
-        self.control(control);
+    }
+
+    /// Plays the liked songs from the first of `songs`, or from the start if there are none.
+    fn play_liked(&self, songs: Vec<String>, next: usize) {
+        let (user, device) = (self.user.id.clone(), self.target());
+        self.send(Cmd::PlayLiked(PlayLiked { user, songs, next, device }));
     }
 
     /// Starts, pauses or resumes what a card stands for.
@@ -470,13 +591,14 @@ impl App {
         let Place::List(source, _) = &place else { return };
         if self.is_current(source) {
             self.control(if self.is_playing() { Control::Pause } else { Control::Resume });
-        } else if matches!(card.kind, Kind::Liked | Kind::Mix) {
-            // These lists have no address, so their songs are played one by one.
-            self.playing_from = Some(source.clone());
-            self.send(Cmd::PlaySource(source.clone(), self.target()));
         } else {
             self.playing_from = Some(source.clone());
-            self.control(Control::PlayList(card.uri.clone()));
+            match card.kind {
+                Kind::Liked => self.play_liked(Vec::new(), 0),
+                // A mix has no address, so its songs are played one by one.
+                Kind::Mix => self.send(Cmd::PlayMix(card.id.clone(), self.target())),
+                _ => self.control(Control::PlayList(card.uri.clone())),
+            }
         }
     }
 
@@ -494,7 +616,7 @@ impl App {
     }
 
     fn start_player(&mut self, frame: &eframe::Frame) {
-        match engine::Player::new(frame, self.emit.clone()) {
+        match engine::Player::new(frame, self.emit.clone(), self.config.volume.unwrap_or(50)) {
             Ok(player) => self.player = Some(player),
             Err(e) => self.engine_state = engine::State::Failed(e),
         }
@@ -512,8 +634,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.receive();
+        self.note_window(ctx);
         if self.player.is_none() && self.engine_state == engine::State::Connecting {
             self.start_player(frame);
         }
@@ -522,11 +645,21 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.demo {
+            return;
+        }
+        if let Err(e) = self.config.save() {
+            log::warn!("settings: {e}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use egui::{Id, Vec2};
     use std::time::Duration;
 
@@ -638,6 +771,105 @@ mod tests {
         h.app.control(Control::Resume);
         let playing = rest(&mut h);
         assert!(playing >= Duration::from_millis(100) && playing < idle, "{playing:?}");
+    }
+
+    fn ready() -> Harness {
+        let ctx = egui::Context::default();
+        let app = App::new(&ctx, true);
+        let mut h = Harness { ctx, app, next_frame: Duration::ZERO };
+        (0..50).for_each(|_| h.frame(vec![]));
+        h
+    }
+
+    fn press(h: &mut Harness, key: egui::Key, modifiers: egui::Modifiers) {
+        let key = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        h.frame(vec![key(true)]);
+        h.frame(vec![key(false)]);
+        (0..10).for_each(|_| h.frame(vec![]));
+    }
+
+    fn offline() -> Error {
+        Error::Other("offline".into())
+    }
+
+    #[test]
+    fn a_failed_page_can_be_loaded_again() {
+        let mut h = ready();
+        h.app.go(Place::card(&Card::liked()));
+        (0..20).for_each(|_| h.frame(vec![]));
+        assert_eq!(h.app.offset, 50);
+        h.app.loading = true;
+        (h.app.emit)(Event::Tracks(Source::Liked, 50, Err(offline())));
+        (0..20).for_each(|_| h.frame(vec![]));
+        assert!(h.app.stalled && h.app.offset < h.app.total, "the list has not ended");
+        assert_eq!(h.app.offset, 50, "it does not try again by itself");
+        h.app.load_more();
+        (0..20).for_each(|_| h.frame(vec![]));
+        assert_eq!((h.app.stalled, h.app.offset), (false, 100));
+    }
+
+    #[test]
+    fn being_offline_does_not_ask_for_a_new_sign_in() {
+        let mut h = ready();
+        h.app.screen = Screen::Waiting;
+        (h.app.emit)(Event::Unreachable(offline()));
+        h.frame(vec![]);
+        assert!(h.app.screen == Screen::Offline);
+        h.app.reconnect();
+        (0..10).for_each(|_| h.frame(vec![]));
+        assert!(h.app.screen == Screen::Library);
+    }
+
+    #[test]
+    fn giving_up_a_sign_in_leads_back() {
+        let mut h = ready();
+        for (signed_in, screen) in [(true, Screen::Library), (false, Screen::SignIn)] {
+            let cancel = Cancel::default();
+            h.app.cancel = Some(cancel.clone());
+            (h.app.signed_in, h.app.screen) = (signed_in, Screen::Waiting);
+            h.app.cancel_sign_in();
+            assert!(h.app.screen == screen && cancel.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn keys_control_playback_but_not_while_typing() {
+        use egui::{Key, Modifiers};
+        let mut h = ready();
+        assert!(!h.app.is_playing());
+        press(&mut h, Key::Space, Modifiers::NONE);
+        assert!(h.app.is_playing());
+        press(&mut h, Key::ArrowRight, Modifiers::COMMAND);
+        assert_eq!(&*h.app.current().unwrap().uri, "demo:track:1");
+        press(&mut h, Key::ArrowUp, Modifiers::COMMAND);
+        let device = h.app.playback.as_ref().unwrap().device.as_ref().unwrap();
+        assert_eq!(device.volume_percent, Some(65));
+        press(&mut h, Key::K, Modifiers::COMMAND);
+        press(&mut h, Key::Space, Modifiers::NONE);
+        press(&mut h, Key::ArrowRight, Modifiers::COMMAND);
+        assert!(h.app.is_playing(), "a space in the search field is only a space");
+        assert_eq!(&*h.app.current().unwrap().uri, "demo:track:1");
+    }
+
+    #[test]
+    fn a_click_in_the_queue_plays_the_song() {
+        let mut h = ready();
+        h.app.toggle_queue();
+        (0..20).for_each(|_| h.frame(vec![]));
+        let id = Id::unique(("queue", 2usize));
+        let at = h.ctx.read_response(id).unwrap().rect.center();
+        h.click(at.x, at.y);
+        (0..10).for_each(|_| h.frame(vec![]));
+        assert_eq!(&*h.app.current().unwrap().uri, "demo:track:3");
+        assert!(h.app.queue_covers, "this window has no room beside the page");
+        h.app.go(Place::Settings);
+        assert!(!h.app.queue_open, "a new page is not hidden by the queue");
     }
 
     #[test]

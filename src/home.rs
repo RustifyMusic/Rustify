@@ -2,14 +2,15 @@
 //! some from the user's top songs, top artists and recent songs. Everything is loaded in small
 //! steps, and mixes that need further requests make them only when opened.
 use crate::{
-    api::Client,
+    api::{Client, PAGE},
     error::Result,
     i18n::tr,
     model::{Card, Kind, Section, Style, Track, User},
 };
 use std::collections::HashMap;
 
-/// Requests that fill the home page, one per step so that playback commands fit in between.
+/// Requests that fill the home page, one per step so that opening a page fits in between. The last
+/// step continues with further ones until all saved albums are known.
 pub const STEPS: usize = 6;
 const MIXES: usize = 6;
 const MIX_SONGS: usize = 30;
@@ -61,24 +62,34 @@ impl Home {
     /// Makes one request. Returns the step to continue with.
     pub fn load(&mut self, step: usize, client: &mut Client) -> (Option<usize>, Result<()>) {
         let result = self.request(step, client);
-        let next = (step == self.done && step + 1 < STEPS).then_some(step + 1);
+        let more = step + 1 < STEPS || matches!(result, Ok(true));
+        let next = (step == self.done && more).then_some(step + 1);
         self.done = self.done.max(step + 1);
         if step == 4 {
             self.mix();
         }
-        (next, result)
+        (next, result.map(drop))
     }
 
-    fn request(&mut self, step: usize, client: &mut Client) -> Result<()> {
+    /// Returns whether there are more saved albums.
+    fn request(&mut self, step: usize, client: &mut Client) -> Result<bool> {
         match step {
             0 => self.recent = client.recent()?,
             1 => self.user = client.user()?,
             2 => self.weeks = client.top_songs(Period::Weeks)?,
             3 => self.months = client.top_songs(Period::Months)?,
             4 => self.artists = client.top_artists()?,
-            _ => self.albums = client.saved_albums()?,
+            _ => {
+                let page = step + 1 - STEPS;
+                let (albums, more) = client.saved_albums(page * PAGE)?;
+                if page == 0 {
+                    self.albums.clear();
+                }
+                self.albums.extend(albums);
+                return Ok(more);
+            }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The songs of a mix, if they are already known.

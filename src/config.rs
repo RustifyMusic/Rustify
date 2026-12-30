@@ -14,6 +14,17 @@ pub struct Config {
     /// not allow lyrics from other services.
     #[serde(default)]
     pub lyrics: bool,
+    /// Volume of the player on this computer, in percent.
+    #[serde(default)]
+    pub volume: Option<u8>,
+    /// Size of the window while it is not maximised, in points.
+    #[serde(default)]
+    pub window: Option<[f32; 2]>,
+    #[serde(default)]
+    pub maximized: bool,
+    /// Whether the library is sorted by title instead of Spotify's order.
+    #[serde(default)]
+    pub sort_library: bool,
 }
 
 impl Config {
